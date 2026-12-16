@@ -1,6 +1,7 @@
 import { Daytona, type Sandbox } from "@daytona/sdk";
 import { db } from "@/lib/supabase/server";
 import { tables, updateRow } from "./database";
+import type { AgentCommand } from "@/lib/agent";
 import { ApiError, assert, bounded, safePath, shellQuote } from "./security";
 import { githubToken } from "./github";
 
@@ -74,7 +75,7 @@ export async function createSandbox(userId: string, projectId: string) {
       language: "typescript",
       labels: { oa_user: userId, oa_project: projectId, oa_app: "open-agent" },
       resources: { cpu: 2, memory: 4, disk: 10 },
-      autoStopInterval: 15,
+      autoStopInterval: 60,
       autoArchiveInterval: 10080,
     },
     { timeout: 120 },
@@ -92,6 +93,58 @@ export async function createSandbox(userId: string, projectId: string) {
   }
   await sandbox.fs.createFolder(workspacePath, "755");
   return sandbox;
+}
+export async function ensureSandbox(userId: string, projectId: string) {
+  const supabase = await db();
+  const { data: project } = await supabase
+    .from(tables.projects)
+    .select("*")
+    .eq("id", projectId)
+    .eq("user_id", userId)
+    .single();
+  if (!project) throw new ApiError("Project not found.", 404);
+  const { data: session } = await supabase
+    .from(tables.sandboxes)
+    .select("id")
+    .eq("project_id", projectId)
+    .eq("user_id", userId)
+    .maybeSingle();
+  const sandbox = session
+    ? (await sandboxFor(userId, projectId)).sandbox
+    : await createSandbox(userId, projectId);
+  const root = project.repo_full_name
+    ? await cloneRepository(userId, projectId, sandbox)
+    : projectRoot();
+  if (!project.repo_full_name) {
+    const check = await sandbox.process.executeCommand(
+      `test -d ${shellQuote(`${root}/.git`)} && echo yes || echo no`,
+      root,
+      undefined,
+      10,
+    );
+    if (check.result.trim() !== "yes") {
+      const init = await sandbox.process.executeCommand(
+        "git init -q",
+        root,
+        undefined,
+        15,
+      );
+      assert(
+        init.exitCode === 0,
+        "Could not initialize the local project repository.",
+      );
+    }
+  }
+  if (!session || !project.summary) {
+    const info = await inspectProject(sandbox, root || projectRoot());
+    await updateRow(tables.projects, projectId, {
+      summary: info.summary,
+      languages: info.languages,
+      frameworks: info.frameworks,
+      updated_at: new Date().toISOString(),
+    });
+  }
+  return { sandbox, project, root: root || projectRoot() };
 }
 export async function cloneRepository(
   userId: string,
@@ -189,6 +242,92 @@ export async function runCommand(
       10000,
     ),
     exitCode: res.exitCode,
+  };
+}
+export async function fileExists(sandbox: Sandbox, root: string, path: string) {
+  safePath(path);
+  const result = await sandbox.process.executeCommand(
+    `test -e ${shellQuote(`${root}/${path}`)} && printf yes || printf no`,
+    root,
+    undefined,
+    10,
+  );
+  return result.result.trim() === "yes";
+}
+export async function deleteFile(
+  sandbox: Sandbox,
+  root: string,
+  path: string,
+  recursive = false,
+) {
+  safePath(path);
+  if (path === "." || path === "")
+    throw new ApiError("The project root cannot be deleted.");
+  await sandbox.fs.deleteFile(`${root}/${path}`, recursive);
+}
+export async function startAgentCommand(
+  sandbox: Sandbox,
+  command: string,
+  root: string,
+  timeout = 120,
+) {
+  assert(command.length <= 5000, "Command is too long.");
+  const sessionId = `oa-${crypto.randomUUID()}`;
+  await sandbox.process.createSession(sessionId);
+  const response = await sandbox.process.executeSessionCommand(
+    sessionId,
+    {
+      command: `cd ${shellQuote(root)} && ${command}`,
+      runAsync: true,
+      suppressInputEcho: true,
+    },
+    15,
+  );
+  if (!response.cmdId) {
+    await sandbox.process.deleteSession(sessionId).catch(() => {});
+    throw new ApiError("Daytona did not return a command ID.", 502);
+  }
+  return {
+    sessionId,
+    commandId: response.cmdId,
+    timeout: Math.min(Math.max(timeout, 1), 3600),
+  };
+}
+export async function pollAgentCommand(
+  sandbox: Sandbox,
+  command: AgentCommand,
+) {
+  const status = await sandbox.process.getSessionCommand(
+    command.sessionId,
+    command.commandId,
+  );
+  const logs = await sandbox.process.getSessionCommandLogs(
+    command.sessionId,
+    command.commandId,
+  );
+  const stdout = logs.stdout || logs.output || "";
+  const stderr = logs.stderr || "";
+  const expired =
+    Date.now() - new Date(command.startedAt).getTime() >=
+    command.timeout * 1000;
+  if (status.exitCode == null && !expired)
+    return {
+      running: true as const,
+      stdout: bounded(stdout, 30000),
+      stderr: bounded(stderr, 10000),
+    };
+  const exitCode = status.exitCode ?? 124;
+  await sandbox.process.deleteSession(command.sessionId).catch(() => {});
+  return {
+    running: false as const,
+    exitCode,
+    stdout: bounded(stdout, 30000),
+    stderr: bounded(
+      expired && status.exitCode == null
+        ? `${stderr}\nCommand timed out after ${command.timeout} seconds.`
+        : stderr,
+      10000,
+    ),
   };
 }
 export async function listFiles(sandbox: Sandbox, root: string, path = "") {

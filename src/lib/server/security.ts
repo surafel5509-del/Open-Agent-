@@ -62,9 +62,10 @@ export function shellQuote(value: string) {
 export function assertAgentCommand(command: string) {
   const normalized = command.replace(/\\\r?\n/g, " ").replace(/['"`]/g, "");
   if (
-    /(^|[\s;&|])git\b[^;&|\n]*\b(commit|push|reset|clean|rebase|merge|cherry-pick|filter-branch)\b/i.test(
+    /(^|[\s;&|])git\b[^;&|\n]*\b(commit|push|reset|clean|rebase|merge|cherry-pick|filter-branch|restore)\b/i.test(
       normalized,
     ) ||
+    /(^|[\s;&|])git\s+checkout\s+--/i.test(normalized) ||
     /\bgh\b[^;&|\n]*\bpr\s+merge\b/i.test(normalized)
   )
     throw new ApiError(

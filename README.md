@@ -9,10 +9,10 @@ A professional, browser-based autonomous software engineering workspace built wi
 - Namespaced PostgreSQL tables (`oa_*`) with Row Level Security and ownership triggers; safe to install alongside an existing Supabase application.
 - AES-256-GCM encryption for provider, GitHub, Daytona, and MCP credentials. Plaintext secrets are never returned by application APIs or stored in browser local storage.
 - OpenRouter, Google Gemini, Groq, Cerebras, OpenAI, Anthropic, and custom OpenAI-compatible provider connections. Model catalogs are fetched live; free status requires explicit pricing metadata. Unknown pricing is never labeled free.
-- Streaming AI chat with bounded tool loops, selected-model persistence, file attachments, Markdown/code rendering, regeneration, and stop generation.
+- Streaming AI chat with checkpointed autonomous rounds, selected-model persistence, file attachments, Markdown/code rendering, regeneration, and stop/resume controls. Unfinished runs continue automatically while the workspace is open and resume after refresh.
 - GitHub PAT connection, repository search/selection, branch selection/creation, and project context.
-- Daytona sandbox lifecycle, repository clone/inspection, shell/Python/JavaScript/TypeScript execution, file read/write/edit, Monaco tabs, terminal output, Git status/diff, and explicit commit/push review.
-- Bounded orchestrator with coding, research, debugging, testing, browser, project manager, and memory specialist roles. MCP tools are explicitly enabled; destructive tools are blocked unless authorized.
+- Automatic Daytona provisioning/reconnection when file or command tools need it, repository clone/inspection, shell/Python/JavaScript/TypeScript execution, file create/read/edit/delete, Monaco tabs, terminal output, Git status/diff, and explicit commit/push review.
+- Checkpointed autonomous orchestrator with coding, research, debugging, testing, browser, project manager, and memory specialist roles. Live file-operation, installation, testing, pass/fail, and scaling/skeleton animations reflect real events. MCP tools are explicitly enabled; destructive tools are blocked unless authorized.
 - Persistent project memories and bounded conversation context retrieval.
 
 ## Quick start
@@ -71,7 +71,7 @@ Select a repository with **Repo**, then select/create a branch. A project is cre
 
 The supplied Daytona key was placed only in gitignored `.env.local` and is **not committed**. Because it was shared in chat, rotate it and replace the local/deployment environment value. The key is configured but not claimed as verified; live sandbox creation requires network access and a valid Daytona account/quota.
 
-The current official Daytona documentation recommends `@daytona/sdk@0` for the API used here. The installed version is **0.240.0** (the renamed `@daytonaio/sdk` package is not used). Sandboxes use a pinned `node:22-bookworm` image, 2 vCPU, 4 GiB RAM, 10 GiB disk, 15-minute auto-stop, and 7-day auto-archive. Commands are bounded to 120 seconds by default. No untrusted code runs on the Next.js server.
+The current official Daytona documentation recommends `@daytona/sdk@0` for the API used here. The installed version is **0.240.0** (the renamed `@daytonaio/sdk` package is not used). Sandboxes use a pinned `node:22-bookworm` image, 2 vCPU, 4 GiB RAM, 10 GiB disk, 60-minute auto-stop, and 7-day auto-archive. Agent commands are asynchronous, default to 120 seconds, and can run up to an hour; the workspace polls them and checkpoints progress. The editor’s synchronous command API remains bounded to 120 seconds by default. No untrusted code runs on the Next.js server.
 
 ## MCP setup
 
@@ -97,7 +97,7 @@ npm run smoke
 npm run smoke:chat
 ```
 
-Unit and route tests cover credential encryption/tampering, private-network blocking, path traversal, branch/repository validation, shell quoting, live catalog normalization, verified free pricing, authenticated chat errors, streaming/retries, and the actual OpenRouter SDK tool loop against a deterministic HTTP fixture. Embedded PostgreSQL tests execute the Supabase migrations and verify conversation/message persistence, RLS, and cross-user ownership checks across all trigger tables. The chat browser smoke uses a local test identity and mocked API responses to exercise empty HTTP errors, preserved prompts, partial responses, and non-duplicating retries. The Supabase migrations were applied and RLS/policy counts were inspected on the connected project. Live provider/GitHub/Daytona end-to-end calls require valid user credentials and network access; they are not simulated.
+Unit and route tests cover credential encryption/tampering, private-network blocking, path traversal, branch/repository validation, shell quoting, live catalog normalization, verified free pricing, authenticated chat errors, streaming/retries, autonomous rounds/checkpoints, automatic Daytona provisioning, command polling, and the actual OpenRouter SDK tool loop against a deterministic HTTP fixture. Embedded PostgreSQL tests execute the Supabase migrations and verify conversation/message persistence, RLS, and cross-user ownership checks across all trigger tables. The chat browser smoke uses a local test identity and mocked API responses to exercise empty HTTP errors, preserved prompts, partial responses, non-duplicating retries, live animations, and automatic continuation. The Supabase migrations were applied and RLS/policy counts were inspected on the connected project. Live provider/GitHub/Daytona end-to-end calls require valid user credentials and network access; they are not simulated.
 
 ## Deployment
 

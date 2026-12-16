@@ -1,5 +1,6 @@
 "use client";
 import { createContext, useContext } from "react";
+import type { AgentActivity, AgentRun } from "@/lib/agent";
 import type {
   Activity,
   Connection,
@@ -48,6 +49,11 @@ export type WorkspaceState = {
   ) => void;
   projects: Project[];
   events: Activity[];
+  liveActivities: AgentActivity[];
+  addLiveActivity: (activity: AgentActivity, detailed?: boolean) => void;
+  clearLiveActivities: () => void;
+  agentRun: AgentRun | null;
+  setAgentRun: (run: AgentRun | null) => void;
   refreshActivity: () => Promise<void>;
   sandboxStatus: string;
   setSandboxStatus: (status: string) => void;

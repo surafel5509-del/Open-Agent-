@@ -299,6 +299,7 @@ export async function relayAgentStream(
     complete: (success: boolean) => Promise<unknown>;
     notice?: string;
     aborted?: () => boolean;
+    allowEmpty?: () => boolean;
   },
 ) {
   let text = "";
@@ -322,6 +323,8 @@ export async function relayAgentStream(
         send({ type: "activity", tool: part.toolName, status: "error" });
       } else if (part.type === "notice" && typeof part.message === "string") {
         send({ type: "notice", message: part.message });
+      } else if (part.type === "status" && typeof part.message === "string") {
+        send({ type: "status", message: part.message });
       } else if (part.type === "error") {
         failed = true;
         failedMessage = providerErrorMessage(part.error);
@@ -350,7 +353,7 @@ export async function relayAgentStream(
         "The model connection ended without a final response. Please retry.";
       send({ type: "error", error: failedMessage });
     }
-    if (terminal && !text.trim() && !failed) {
+    if (terminal && !text.trim() && !failed && !options.allowEmpty?.()) {
       failed = true;
       failedMessage =
         "The model returned no response. Retry, or choose another verified model.";
@@ -377,7 +380,9 @@ export async function relayAgentStream(
       }
     }
     try {
-      await options.complete(!failed && Boolean(text.trim()));
+      await options.complete(
+        !failed && (Boolean(text.trim()) || Boolean(options.allowEmpty?.())),
+      );
     } catch (error) {
       console.error(
         "[chat] Could not persist completion:",

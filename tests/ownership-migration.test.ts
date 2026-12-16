@@ -40,6 +40,7 @@ beforeAll(async () => {
   await db.exec(foundation);
   await db.exec(await migration("202612150002_open_agent_integrations.sql"));
   await db.exec(forward);
+  await db.exec(await migration("202612150004_open_agent_runs.sql"));
   await db.query("insert into auth.users(id) values ($1), ($2)", [
     user,
     otherUser,
@@ -279,6 +280,36 @@ describe("Supabase ownership trigger migrations", () => {
         ])
       ).rows,
     ).toHaveLength(1);
+  });
+
+  it("stores agent checkpoints under the conversation owner", async () => {
+    await asUser(user);
+    const conversation = await insert(
+      "insert into public.oa_conversations(user_id) values ($1) returning id",
+      [user],
+    );
+    const checkpoint = { id: "run", status: "waiting", round: 2, plan: [] };
+    await db.query(
+      "update public.oa_conversations set agent_run = $1::jsonb where id = $2",
+      [JSON.stringify(checkpoint), conversation],
+    );
+    expect(
+      (
+        await db.query(
+          "select agent_run from public.oa_conversations where id = $1",
+          [conversation],
+        )
+      ).rows,
+    ).toEqual([{ agent_run: checkpoint }]);
+    await asUser(otherUser);
+    expect(
+      (
+        await db.query(
+          "select agent_run from public.oa_conversations where id = $1",
+          [conversation],
+        )
+      ).rows,
+    ).toEqual([]);
   });
 
   it("repairs the original trigger that referenced missing fields on different tables", async () => {

@@ -26,6 +26,11 @@ import { ActivityPage } from "./activity-page";
 import { EditorPanel } from "./editor-panel";
 import { Dialog } from "./ui/dialog";
 import { api, cn, initials } from "@/lib/utils";
+import {
+  normalizeAgentRun,
+  type AgentActivity,
+  type AgentRun,
+} from "@/lib/agent";
 import type {
   Activity,
   Connection,
@@ -35,6 +40,20 @@ import type {
   Repository,
   Toast,
 } from "@/lib/types";
+
+function conversationStorage(action: "get" | "set" | "remove", id?: string) {
+  try {
+    if (action === "get")
+      return sessionStorage.getItem("open-agent-conversation");
+    if (action === "set" && id)
+      sessionStorage.setItem("open-agent-conversation", id);
+    if (action === "remove")
+      sessionStorage.removeItem("open-agent-conversation");
+  } catch {
+    /* storage may be disabled */
+  }
+  return null;
+}
 
 export function Workspace({
   initialUser,
@@ -68,17 +87,54 @@ export function Workspace({
   >([]);
   const [selectedModel, setSelectedModel] = useState<Model | null>(null);
   const modelChosen = useRef(false);
+  const savedModel = useRef<{ id: string; connectionId?: string } | null>(null);
   const [repo, setRepo] = useState<Repository | null>(null);
   const [branch, setBranch] = useState("");
   const [project, setProject] = useState<Project | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [conversations, setConversations] = useState<Conversation[]>([]);
   const [conversationId, setConversationId] = useState<string | null>(null);
+  const [bootstrapped, setBootstrapped] = useState(false);
+  const restoredConversation = useRef(false);
   const [messages, setMessages] = useState<
     { id: string; role: "user" | "assistant"; content: string }[]
   >([]);
   const [events, setEvents] = useState<Activity[]>([]);
+  const [liveActivities, setLiveActivities] = useState<AgentActivity[]>([]);
+  const [agentRun, setAgentRun] = useState<AgentRun | null>(null);
   const [sandboxStatus, setSandboxStatus] = useState("");
+  const addLiveActivity = useCallback(
+    (activity: AgentActivity, detailed = true) => {
+      setLiveActivities((current) => {
+        const existing = current.find((item) => item.id === activity.id);
+        if (existing)
+          return current.map((item) =>
+            item.id === activity.id ? activity : item,
+          );
+        const generic = current.find(
+          (item) =>
+            item.tool === activity.tool && item.id.startsWith("generic-"),
+        );
+        if (detailed && generic)
+          return current.map((item) =>
+            item.id === generic.id ? activity : item,
+          );
+        if (
+          !detailed &&
+          current.some(
+            (item) =>
+              item.tool === activity.tool &&
+              !item.id.startsWith("generic-") &&
+              item.status === activity.status,
+          )
+        )
+          return current;
+        return [activity, ...current].slice(0, 100);
+      });
+    },
+    [],
+  );
+  const clearLiveActivities = useCallback(() => setLiveActivities([]), []);
   const [modelOpen, setModelOpen] = useState(false);
   const [repoOpen, setRepoOpen] = useState(false);
   const [branchOpen, setBranchOpen] = useState(false);
@@ -112,6 +168,8 @@ export function Workspace({
       setProjects(d.projects);
     } catch (e) {
       console.error(e);
+    } finally {
+      setBootstrapped(true);
     }
   }, [initialUser]);
   const refreshModels = useCallback(
@@ -128,7 +186,16 @@ export function Workspace({
         }>(`models${force ? "?refresh=1" : ""}`);
         setModels(d.models);
         setSelectedModel((current) => {
-          if (modelChosen.current || current) return current;
+          if (current) return current;
+          if (savedModel.current)
+            return (
+              d.models.find(
+                (m) =>
+                  m.id === savedModel.current?.id &&
+                  m.connectionId === savedModel.current?.connectionId,
+              ) || null
+            );
+          if (modelChosen.current) return current;
           const free = d.models.filter(
             (m) => m.pricing === "free" && m.availability !== "unavailable",
           );
@@ -176,53 +243,125 @@ export function Workspace({
     const timer = setInterval(() => void refreshActivity(), 8000);
     return () => clearInterval(timer);
   }, [initialUser, refreshActivity]);
-  function navigate(next: string) {
-    setPage(next);
-    const path = initialUser
-      ? next === "chat"
-        ? "/dashboard"
-        : `/${next}`
-      : next === "chat"
-        ? "/"
-        : `/?view=${encodeURIComponent(next)}`;
-    window.history.replaceState({}, "", path);
-  }
+  const navigate = useCallback(
+    (next: string) => {
+      setPage(next);
+      const path = initialUser
+        ? next === "chat"
+          ? "/dashboard"
+          : `/${next}`
+        : next === "chat"
+          ? "/"
+          : `/?view=${encodeURIComponent(next)}`;
+      window.history.replaceState({}, "", path);
+    },
+    [initialUser],
+  );
   function newChat() {
+    restoredConversation.current = true;
+    savedModel.current = null;
+    modelChosen.current = false;
+    conversationStorage("remove");
     setConversationId(null);
     setMessages([]);
+    setAgentRun(null);
+    clearLiveActivities();
     setPrompt("");
     navigate("chat");
   }
-  async function loadConversation(id: string) {
-    try {
-      const d = await api<{
-        conversation: Conversation;
-        messages: { id: string; role: "user" | "assistant"; content: string }[];
-      }>("conversations/" + id);
-      setConversationId(id);
-      setMessages(d.messages);
-      const model = models.find(
-        (m) =>
-          m.id === d.conversation.model_id &&
-          m.connectionId === d.conversation.connection_id,
-      );
-      if (model) {
-        modelChosen.current = true;
-        setSelectedModel(model);
-      }
-      if (d.conversation.project_id) {
-        const p = projects.find((p) => p.id === d.conversation.project_id);
-        if (p) selectProject(p);
-      }
-      navigate("chat");
-    } catch (e) {
-      notify(
-        "Could not load conversation",
-        e instanceof Error ? e.message : "",
-        "error",
-      );
+  const selectProject = useCallback((next: Project) => {
+    setProject(next);
+    if (next.repo_full_name) {
+      setRepo({
+        id: 0,
+        name: next.repo_full_name.split("/")[1],
+        full_name: next.repo_full_name,
+        private: false,
+        default_branch: next.branch || "main",
+        html_url: `https://github.com/${next.repo_full_name}`,
+        clone_url: `https://github.com/${next.repo_full_name}.git`,
+        owner: { login: next.repo_full_name.split("/")[0] },
+      });
+      setBranch(next.branch || "main");
+    } else {
+      setRepo(null);
+      setBranch("");
     }
-  }
+  }, []);
+  const loadConversation = useCallback(
+    async (id: string, navigateToChat = true) => {
+      if (navigateToChat) restoredConversation.current = true;
+      try {
+        const d = await api<{
+          conversation: Conversation;
+          messages: {
+            id: string;
+            role: "user" | "assistant";
+            content: string;
+          }[];
+        }>("conversations/" + id);
+        setConversationId(id);
+        setMessages(d.messages);
+        setAgentRun(normalizeAgentRun(d.conversation.agent_run));
+        clearLiveActivities();
+        savedModel.current = d.conversation.model_id
+          ? {
+              id: d.conversation.model_id,
+              connectionId: d.conversation.connection_id,
+            }
+          : null;
+        const model = models.find(
+          (m) =>
+            m.id === d.conversation.model_id &&
+            m.connectionId === d.conversation.connection_id,
+        );
+        if (savedModel.current) {
+          modelChosen.current = true;
+          setSelectedModel(model || null);
+        }
+        if (d.conversation.project_id) {
+          const p =
+            projects.find((p) => p.id === d.conversation.project_id) ||
+            (
+              await api<{ project: Project }>(
+                `projects/${d.conversation.project_id}`,
+              ).catch(() => null)
+            )?.project;
+          if (p) selectProject(p);
+        }
+        if (navigateToChat) navigate("chat");
+      } catch (e) {
+        if (!navigateToChat) {
+          conversationStorage("remove");
+        }
+        notify(
+          "Could not load conversation",
+          e instanceof Error ? e.message : "",
+          "error",
+        );
+      }
+    },
+    [models, projects, navigate, notify, selectProject, clearLiveActivities],
+  );
+  useEffect(() => {
+    if (!initialUser || !bootstrapped || restoredConversation.current) return;
+    if (connections.length && !models.length && !modelErrors.length) return;
+    restoredConversation.current = true;
+    const saved = conversationStorage("get");
+    if (saved)
+      void Promise.resolve().then(() => loadConversation(saved, false));
+  }, [
+    initialUser,
+    bootstrapped,
+    connections.length,
+    models.length,
+    modelErrors.length,
+    loadConversation,
+  ]);
+  useEffect(() => {
+    if (!initialUser || !restoredConversation.current) return;
+    if (conversationId) conversationStorage("set", conversationId);
+  }, [initialUser, conversationId]);
   async function selectRepo(next: Repository, nextBranch?: string) {
     if (!initialUser) {
       navigate("settings/github");
@@ -258,27 +397,9 @@ export function Workspace({
     if (!repo) return;
     await selectRepo(repo, next);
   }
-  function selectProject(next: Project) {
-    setProject(next);
-    if (next.repo_full_name) {
-      setRepo({
-        id: 0,
-        name: next.repo_full_name.split("/")[1],
-        full_name: next.repo_full_name,
-        private: false,
-        default_branch: next.branch || "main",
-        html_url: `https://github.com/${next.repo_full_name}`,
-        clone_url: `https://github.com/${next.repo_full_name}.git`,
-        owner: { login: next.repo_full_name.split("/")[0] },
-      });
-      setBranch(next.branch || "main");
-    } else {
-      setRepo(null);
-      setBranch("");
-    }
-  }
   function selectModel(model: Model) {
     modelChosen.current = true;
+    savedModel.current = null;
     setSelectedModel(model);
     if (conversationId)
       void api(`conversations/${conversationId}`, {
@@ -299,8 +420,14 @@ export function Workspace({
     const handler = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
         e.preventDefault();
+        restoredConversation.current = true;
+        savedModel.current = null;
+        modelChosen.current = false;
+        conversationStorage("remove");
         setConversationId(null);
         setMessages([]);
+        setAgentRun(null);
+        clearLiveActivities();
         setPrompt("");
         setPage("chat");
         window.history.replaceState({}, "", initialUser ? "/dashboard" : "/");
@@ -314,9 +441,13 @@ export function Workspace({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [initialUser]);
+  }, [initialUser, clearLiveActivities]);
   const isChat = ["chat", "dashboard"].includes(page);
   const isSettings = page.startsWith("settings");
+  const showChat =
+    isChat ||
+    (!isSettings &&
+      !["workspace", "projects", "memory", "activity"].includes(page));
   const title = isChat
     ? "New conversation"
     : page === "workspace"
@@ -363,6 +494,11 @@ export function Workspace({
         setMessages,
         projects,
         events,
+        liveActivities,
+        addLiveActivity,
+        clearLiveActivities,
+        agentRun,
+        setAgentRun,
         refreshActivity,
         sandboxStatus,
         setSandboxStatus,
@@ -396,14 +532,10 @@ export function Workspace({
             <div className="topbar-actions">
               <button
                 className="agent-pill"
-                onClick={() =>
-                  notify(
-                    "Autonomous agent mode",
-                    "Plan, delegate, code, debug, and test with explicit approvals.",
-                  )
-                }
+                onClick={() => setActivityOpen(!activityOpen)}
+                aria-label="Toggle agent activity"
               >
-                <span /> Agent mode <ChevronDown size={12} />
+                <span /> Autonomous <ChevronDown size={12} />
               </button>
               <button className="docs-button" onClick={() => setHelp(true)}>
                 <BookOpen size={15} /> Docs <ArrowUpRight size={12} />
@@ -429,9 +561,10 @@ export function Workspace({
           </header>
           <div className={cn("main-body", !activityOpen && "activity-hidden")}>
             <main className="main-content">
-              {isChat ? (
+              <div className="chat-host" hidden={!showChat}>
                 <ChatPanel />
-              ) : page === "workspace" ? (
+              </div>
+              {page === "workspace" ? (
                 <EditorPanel />
               ) : page === "projects" ? (
                 <ProjectsPanel />
@@ -441,9 +574,7 @@ export function Workspace({
                 <ActivityPage />
               ) : isSettings ? (
                 <SettingsPanel />
-              ) : (
-                <ChatPanel />
-              )}
+              ) : null}
             </main>
             {activityOpen && (
               <ActivityPanel onClose={() => setActivityOpen(false)} />
@@ -455,7 +586,7 @@ export function Workspace({
               <span>
                 {sandboxStatus
                   ? `Sandbox ${sandboxStatus}`
-                  : "No sandbox connected"}
+                  : "Sandbox auto-starts when needed"}
               </span>
             </div>
             <div>
@@ -492,8 +623,9 @@ export function Workspace({
             <div>
               <strong>Connect GitHub & Daytona</strong>
               <p>
-                Select a repository and branch, then initialize a sandbox to
-                give your agent real project context.
+                Select a repository and branch, or start a new project. The
+                agent automatically creates and reconnects Daytona sandboxes
+                when it needs to run code.
               </p>
             </div>
           </div>

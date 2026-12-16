@@ -1,8 +1,16 @@
+import type { AgentActivity, AgentRun } from "./agent";
+
 export type ChatEvent =
   | { type: "text"; text: string }
-  | { type: "activity"; tool: string; status: string }
+  | ({
+      type: "activity";
+      tool: string;
+      status: string;
+    } & Partial<AgentActivity>)
   | { type: "notice"; message: string }
   | { type: "status"; message: string }
+  | { type: "run"; run: AgentRun }
+  | { type: "project"; projectId: string }
   | { type: "error"; error: string }
   | { type: "done" }
   | { type: "ping" };
@@ -74,6 +82,15 @@ export function parseChatFrame(frame: string): ChatEvent | null {
       (event.type === "notice" || event.type === "status") &&
       typeof event.message === "string"
     )
+      return event;
+    if (
+      event.type === "run" &&
+      event.run &&
+      typeof event.run.id === "string" &&
+      typeof event.run.status === "string"
+    )
+      return event;
+    if (event.type === "project" && typeof event.projectId === "string")
       return event;
     if (event.type === "error" && typeof event.error === "string") return event;
     if (event.type === "done" || event.type === "ping") return event;

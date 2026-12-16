@@ -8,7 +8,13 @@ import {
   getModel,
 } from "@/lib/server/providers";
 import { agentTools } from "@/lib/server/orchestrator";
-import { insertRow, listRows, deleteRow } from "@/lib/server/database";
+import { createAgentRun } from "@/lib/agent";
+import {
+  insertRow,
+  listRows,
+  deleteRow,
+  updateRow,
+} from "@/lib/server/database";
 import { owned } from "@/lib/supabase/server";
 import { ApiError } from "@/lib/server/security";
 
@@ -35,6 +41,8 @@ vi.mock("@/lib/server/providers", async (importOriginal) => ({
 }));
 vi.mock("@/lib/server/orchestrator", () => ({
   agentTools: vi.fn(async () => ({ plan: {} })),
+  pollPendingCommand: vi.fn(async () => null),
+  verifyProject: vi.fn(async () => ({ checks: [] })),
 }));
 vi.mock("@/lib/server/memory", () => ({
   retrieveMemories: vi.fn(async () => []),
@@ -68,22 +76,25 @@ let rows: {
   content: string;
   metadata?: Record<string, unknown>;
 }[] = [];
-function request(body = requestBody) {
+function request(body: Record<string, unknown> = requestBody) {
   return new NextRequest("http://localhost:3000/api/chat", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
 }
-function call(body = requestBody) {
+function call(body: Record<string, unknown> = requestBody) {
   return POST(request(body), { params: Promise.resolve({ path: ["chat"] }) });
 }
 function stream(items: Record<string, unknown>[]) {
-  vi.mocked(streamText).mockReturnValue({
-    stream: (async function* () {
-      for (const item of items) yield item;
-    })(),
-  } as unknown as ReturnType<typeof streamText>);
+  vi.mocked(streamText).mockImplementation(
+    () =>
+      ({
+        stream: (async function* () {
+          for (const item of items) yield item;
+        })(),
+      }) as unknown as ReturnType<typeof streamText>,
+  );
 }
 
 beforeEach(() => {
@@ -119,6 +130,19 @@ beforeEach(() => {
   );
   vi.mocked(deleteRow).mockImplementation(async (_table, id) => {
     rows = rows.filter((row) => row.id !== id);
+  });
+  vi.mocked(updateRow).mockImplementation(async (table, id, values) => {
+    if (table === "oa_messages")
+      rows = rows.map((row) =>
+        row.id === id
+          ? {
+              ...row,
+              content: String(values.content ?? row.content),
+              metadata: values.metadata as Record<string, unknown>,
+            }
+          : row,
+      );
+    return { id, ...values };
   });
   stream([
     { type: "text-delta", text: "What would you like to build?" },
@@ -175,6 +199,9 @@ describe("authenticated chat route", () => {
       conversation,
       {},
       undefined,
+      expect.objectContaining({
+        run: expect.objectContaining({ id: expect.any(String) }),
+      }),
     );
   });
   it("relays actual SDK tool calls without a fake tool result", async () => {
@@ -258,6 +285,101 @@ describe("authenticated chat route", () => {
       model.id,
       "test",
       undefined,
+    );
+  });
+  it("emits durable run state and a live thinking activity", async () => {
+    const response = await call();
+    const body = await response.text();
+    expect(body).toContain('"type":"run"');
+    expect(body).toContain('"type":"activity"');
+    expect(body).toContain('"phase":"thinking"');
+    expect(updateRow).toHaveBeenCalledWith(
+      "oa_conversations",
+      conversation,
+      expect.objectContaining({
+        agent_run: expect.objectContaining({
+          id: expect.any(String),
+          status: "needs_input",
+        }),
+      }),
+    );
+  });
+  it("continues a saved run without duplicating the user message", async () => {
+    const run = {
+      ...createAgentRun("44444444-4444-4444-8444-444444444444"),
+      status: "waiting" as const,
+      round: 1,
+      steps: 1,
+      actionSteps: 1,
+      assistantMessageId: "assistant",
+      assistantText: "Previous update",
+    };
+    vi.mocked(owned).mockResolvedValue({ id: conversation, agent_run: run });
+    rows = [
+      { id: "assistant", role: "assistant", content: "Previous update" },
+      { id: "user", role: "user", content: requestBody.message },
+    ];
+    stream([
+      { type: "text-delta", text: "Finished." },
+      { type: "finish", finishReason: "stop" },
+    ]);
+    const response = await call({
+      ...requestBody,
+      conversationId: conversation,
+      continueRun: true,
+      runId: run.id,
+    });
+    const body = await response.text();
+    expect(body).toContain('"type":"done"');
+    expect(rows.filter((row) => row.role === "user")).toHaveLength(1);
+    expect(updateRow).toHaveBeenCalledWith(
+      "oa_messages",
+      "assistant",
+      expect.objectContaining({ content: "Previous update\n\nFinished." }),
+    );
+  });
+  it("accepts new input for a saved needs-input run without losing its plan", async () => {
+    const run = {
+      ...createAgentRun("44444444-4444-4444-8444-444444444444"),
+      status: "needs_input" as const,
+      plan: [
+        {
+          id: "task",
+          title: "Implement",
+          agent: "Coding",
+          status: "running" as const,
+        },
+      ],
+    };
+    vi.mocked(owned).mockResolvedValue({ id: conversation, agent_run: run });
+    rows = [
+      {
+        id: "assistant",
+        role: "assistant",
+        content: "What would you like to build?",
+      },
+      { id: "user", role: "user", content: requestBody.message },
+    ];
+    stream([
+      { type: "text-delta", text: "Working on it." },
+      { type: "finish", finishReason: "stop" },
+    ]);
+    const response = await call({
+      ...requestBody,
+      message: "Build a dashboard",
+      conversationId: conversation,
+      continueRun: true,
+      newInput: true,
+      runId: run.id,
+    });
+    expect(await response.text()).toContain('"type":"done"');
+    expect(rows.filter((row) => row.role === "user")).toHaveLength(2);
+    expect(updateRow).toHaveBeenCalledWith(
+      "oa_conversations",
+      conversation,
+      expect.objectContaining({
+        agent_run: expect.objectContaining({ id: run.id, plan: run.plan }),
+      }),
     );
   });
   it("regeneration does not duplicate the user message", async () => {

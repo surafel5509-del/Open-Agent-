@@ -61,6 +61,19 @@ await page.screenshot({
   fullPage: true,
   caret: "initial",
 });
+await page.goto("http://localhost:3000/landing", { waitUntil: "networkidle" });
+await page.getByRole("heading", { name: /From idea to production/ }).waitFor();
+await page.screenshot({
+  path: "artifacts/landing.png",
+  fullPage: true,
+  caret: "initial",
+});
+if (
+  await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  )
+)
+  throw new Error("Landing page overflows horizontally");
 await page.goto("http://localhost:3000/dashboard", {
   waitUntil: "networkidle",
 });
@@ -79,8 +92,16 @@ if (
   )
 )
   throw new Error("Mobile workspace overflows horizontally");
+await page.goto("http://localhost:3000/landing", { waitUntil: "networkidle" });
+await page.getByRole("heading", { name: /From idea to production/ }).waitFor();
+if (
+  await page.evaluate(
+    () => document.documentElement.scrollWidth > window.innerWidth,
+  )
+)
+  throw new Error("Mobile landing page overflows horizontally");
 if (errors.length) throw new Error(errors.join("\n"));
 console.log(
-  "Browser smoke passed: workspace, suggestions, model dialog, settings, provider dialog, sign-in, protected route, mobile navigation.",
+  "Browser smoke passed: workspace, suggestions, model dialog, settings, provider dialog, sign-in, landing, protected route, mobile navigation.",
 );
 await browser.close();

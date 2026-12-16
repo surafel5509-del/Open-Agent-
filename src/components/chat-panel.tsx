@@ -24,8 +24,16 @@ import {
 import { useWorkspace } from "./workspace-context";
 import { Logo } from "./logo";
 import { Markdown } from "./markdown";
-import { cn } from "@/lib/utils";
+import { api, cn } from "@/lib/utils";
 import { readChatStream, responseError } from "@/lib/chat-stream";
+import {
+  normalizeAgentRun,
+  toolPhase,
+  type AgentActivity,
+  type AgentRun,
+} from "@/lib/agent";
+import type { Project } from "@/lib/types";
+import { AgentRunPanel } from "./agent-run-panel";
 
 const suggestions = [
   {
@@ -67,6 +75,11 @@ export function ChatPanel() {
   const [error, setError] = useState("");
   const [retryRegenerate, setRetryRegenerate] = useState(false);
   const [notice, setNotice] = useState("");
+  const [statusMessage, setStatusMessage] = useState("");
+  const runRef = useRef<AgentRun | null>(null);
+  const sendRef = useRef<
+    ((regenerate?: boolean, resume?: boolean) => Promise<void>) | null
+  >(null);
   const [attachments, setAttachments] = useState<
     { name: string; content: string }[]
   >([]);
@@ -74,7 +87,15 @@ export function ChatPanel() {
   const fileInput = useRef<HTMLInputElement>(null);
   const scroll = useRef<HTMLDivElement>(null);
   const abort = useRef<AbortController | null>(null);
+  const activeRequest = useRef<{
+    controller: AbortController;
+    conversationId: string | null;
+    external: boolean;
+  } | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const pendingCommandId = app.agentRun?.pendingCommand?.commandId;
+  const runStatus = app.agentRun?.status;
+  const runUpdatedAt = app.agentRun?.updatedAt;
   useEffect(() => {
     scroll.current?.scrollTo({
       top: scroll.current.scrollHeight,
@@ -87,11 +108,18 @@ export function ChatPanel() {
       textarea.current.style.height = `${Math.min(textarea.current.scrollHeight, 150)}px`;
     }
   }, [app.prompt]);
-  async function send(regenerate = false) {
+  async function send(regenerate = false, resume = false) {
     if (loading) return;
-    const prompt = regenerate
-      ? [...app.messages].reverse().find((m) => m.role === "user")?.content
-      : app.prompt.trim();
+    const resumeInput =
+      !regenerate &&
+      !resume &&
+      app.agentRun?.status === "needs_input" &&
+      Boolean(app.prompt.trim());
+    if (resumeInput) resume = true;
+    const prompt =
+      regenerate || (resume && !resumeInput)
+        ? [...app.messages].reverse().find((m) => m.role === "user")?.content
+        : app.prompt.trim();
     if (!prompt) return;
     if (!app.user) {
       app.notify(
@@ -108,29 +136,49 @@ export function ChatPanel() {
     }
     setError("");
     setNotice("");
+    setStatusMessage("");
     setRetryRegenerate(false);
+    if (!resume && !regenerate) {
+      app.setAgentRun(null);
+      app.clearLiveActivities();
+      runRef.current = null;
+    }
     setLoading(true);
     const controller = new AbortController();
     abort.current = controller;
+    activeRequest.current = {
+      controller,
+      conversationId: app.conversationId,
+      external: false,
+    };
     const previous = app.messages;
-    let started = false;
+    let started = resume && Boolean(app.conversationId);
+    let received = false;
     let succeeded = false;
     const base = regenerate
       ? app.messages.filter(
           (m, i) => !(m.role === "assistant" && i === app.messages.length - 1),
         )
-      : [
-          ...app.messages,
-          { id: crypto.randomUUID(), role: "user" as const, content: prompt },
-        ];
-    app.setMessages(base);
-    if (!regenerate) app.setPrompt("");
-    const assistant = {
-      id: crypto.randomUUID(),
-      role: "assistant" as const,
-      content: "",
-    };
+      : resume && !resumeInput
+        ? app.messages.filter(
+            (m, i) =>
+              !(m.role === "assistant" && i === app.messages.length - 1),
+          )
+        : [
+            ...app.messages,
+            { id: crypto.randomUUID(), role: "user" as const, content: prompt },
+          ];
+    if (!resume) app.setMessages(base);
+    if (!regenerate && (!resume || resumeInput)) app.setPrompt("");
+    const existingAssistant =
+      resume && !resumeInput && app.messages.at(-1)?.role === "assistant"
+        ? app.messages.at(-1)
+        : null;
+    const assistant = existingAssistant
+      ? { ...existingAssistant }
+      : { id: crypto.randomUUID(), role: "assistant" as const, content: "" };
     app.setMessages([...base, assistant]);
+    let firstText = true;
     try {
       const response = await fetch("/api/chat", {
         method: "POST",
@@ -144,48 +192,163 @@ export function ChatPanel() {
           pricing: app.selectedModel.pricing,
           attachments: attachments.length ? attachments : undefined,
           regenerate,
+          continueRun: resume,
+          newInput: resumeInput,
+          runId: resume ? runRef.current?.id || app.agentRun?.id : undefined,
         }),
         signal: controller.signal,
       });
       if (!response.ok) throw new Error(await responseError(response));
+      received = true;
       const id = response.headers.get("x-conversation-id");
       if (id) {
+        if (activeRequest.current?.controller === controller)
+          activeRequest.current.conversationId = id;
         app.setConversationId(id);
         started = true;
       }
       await readChatStream(response, (event) => {
         if (event.type === "text") {
+          if (
+            firstText &&
+            resume &&
+            !resumeInput &&
+            assistant.content &&
+            !/\s$/.test(assistant.content)
+          )
+            assistant.content += "\n\n";
+          firstText = false;
           assistant.content += event.text;
           app.setMessages([...base, { ...assistant }]);
         }
         if (event.type === "notice") setNotice(event.message);
+        if (event.type === "status") setStatusMessage(event.message);
         if (event.type === "error") throw new Error(event.error);
-        if (event.type === "activity") void app.refreshActivity();
+        if (event.type === "run") {
+          const run = normalizeAgentRun(event.run);
+          if (run) {
+            runRef.current = run;
+            app.setAgentRun(run);
+          }
+        }
+        if (event.type === "project")
+          void api<{ project: Project }>(`projects/${event.projectId}`)
+            .then((data) => app.selectProject(data.project))
+            .catch(() => {});
+        if (event.type === "activity") {
+          const detailed = Boolean(event.id);
+          const activity: AgentActivity = {
+            id: event.id || `generic-${event.tool}-${Date.now()}`,
+            tool: event.tool,
+            status:
+              event.status === "error"
+                ? "error"
+                : event.status === "completed"
+                  ? "completed"
+                  : "running",
+            phase: event.phase || toolPhase(event.tool),
+            agent: event.agent || "Orchestrator",
+            message: event.message || event.tool.replace(/_/g, " "),
+            detail: event.detail,
+            created_at: event.created_at || new Date().toISOString(),
+          };
+          app.addLiveActivity(activity, detailed);
+          if (event.phase === "sandbox" && event.status === "completed")
+            app.setSandboxStatus("started");
+        }
         if (event.type === "done") succeeded = true;
       });
     } catch (e) {
+      if (activeRequest.current?.external) return;
       if (e instanceof Error && e.name !== "AbortError") {
         setError(e.message);
         setRetryRegenerate(started);
         if (!started) app.setMessages(previous);
         else if (!assistant.content) app.setMessages(base);
-        if (!regenerate && !started) app.setPrompt(prompt);
+        if (
+          !regenerate &&
+          (!resume || resumeInput) &&
+          (!started || (resumeInput && !received))
+        )
+          app.setPrompt(prompt);
       } else if (controller.signal.aborted) {
         app.notify(
           "Generation stopped",
           "Any partial response is kept in this conversation.",
         );
         setRetryRegenerate(started);
+        if (runRef.current || app.agentRun)
+          app.setAgentRun({
+            ...(runRef.current || app.agentRun)!,
+            status: "stopped",
+            phase: "blocked",
+            finishedAt: new Date().toISOString(),
+          });
         if (!started) app.setMessages(previous);
         else if (!assistant.content) app.setMessages(base);
       }
     } finally {
+      if (activeRequest.current?.controller === controller)
+        activeRequest.current = null;
       setLoading(false);
+      if (
+        succeeded &&
+        !assistant.content &&
+        ["waiting", "needs_input", "blocked"].includes(
+          runRef.current?.status || "",
+        )
+      )
+        app.setMessages(base);
       if (succeeded) setAttachments([]);
       await app.refresh();
       await app.refreshActivity();
     }
   }
+  useEffect(() => {
+    sendRef.current = send;
+  });
+  useEffect(() => {
+    runRef.current = app.agentRun;
+  }, [app.agentRun]);
+  useEffect(() => {
+    const request = activeRequest.current;
+    if (request && request.conversationId !== app.conversationId) {
+      request.external = true;
+      request.controller.abort();
+    }
+  }, [app.conversationId]);
+  useEffect(() => {
+    if (
+      loading ||
+      error ||
+      !runStatus ||
+      !["waiting", "running"].includes(runStatus) ||
+      !app.conversationId ||
+      !app.selectedModel?.connectionId
+    )
+      return;
+    const staleDelay =
+      runStatus === "running"
+        ? Math.max(
+            1000,
+            60000 -
+              (Date.now() - new Date(runUpdatedAt || Date.now()).getTime()),
+          )
+        : 0;
+    const timer = setTimeout(
+      () => void sendRef.current?.(false, true),
+      staleDelay || (pendingCommandId ? 3000 : 700),
+    );
+    return () => clearTimeout(timer);
+  }, [
+    loading,
+    error,
+    runStatus,
+    runUpdatedAt,
+    pendingCommandId,
+    app.conversationId,
+    app.selectedModel?.connectionId,
+  ]);
   async function attach(files: FileList | null) {
     if (!files) return;
     const added = [];
@@ -257,6 +420,15 @@ export function ChatPanel() {
         </div>
       </div>
       <div className="chat-scroll" ref={scroll}>
+        {(loading || app.agentRun) && (
+          <div className="run-container">
+            <AgentRunPanel
+              run={app.agentRun}
+              loading={loading}
+              onResume={() => void send(false, true)}
+            />
+          </div>
+        )}
         {app.messages.length ? (
           <div className="messages">
             {app.messages.map((m, i) => (
@@ -282,7 +454,7 @@ export function ChatPanel() {
                       <i />
                       <i />
                       <i />
-                      <span>Thinking</span>
+                      <span>{statusMessage || "Thinking"}</span>
                     </div>
                   ) : null}
                   {m.role === "assistant" && m.content && (
@@ -323,6 +495,8 @@ export function ChatPanel() {
             </div>
             <div className="welcome-logo">
               <Logo size={58} />
+              <i className="welcome-orbit" />
+              <i className="welcome-orbit second" />
             </div>
             <h1>
               What will you build today<span>?</span>
@@ -332,6 +506,19 @@ export function ChatPanel() {
               team
               <br className="desktop-break" /> that works alongside you.
             </p>
+            <div className="welcome-features">
+              <span>
+                <Sparkles size={12} /> Autonomous execution
+              </span>
+              <i />
+              <span>
+                <TestTube2 size={12} /> Live verification
+              </span>
+              <i />
+              <span>
+                <Code2 size={12} /> Daytona sandbox
+              </span>
+            </div>
             <div className="suggestion-grid">
               {suggestions.map((s) => (
                 <button
@@ -374,7 +561,16 @@ export function ChatPanel() {
           <div className="inline-error chat-error" role="alert">
             <span>{error}</span>
             <button
-              onClick={() => void send(retryRegenerate)}
+              onClick={() =>
+                void send(
+                  app.agentRun?.status === "failed" ||
+                    app.agentRun?.status === "blocked"
+                    ? false
+                    : retryRegenerate,
+                  app.agentRun?.status === "failed" ||
+                    app.agentRun?.status === "blocked",
+                )
+              }
               disabled={loading}
             >
               <RefreshCw size={13} /> Retry
@@ -448,7 +644,7 @@ export function ChatPanel() {
                 onClick={() =>
                   app.notify(
                     "Agent mode",
-                    "The orchestrator can plan, delegate, edit files, and run tests in Daytona.",
+                    "Autonomous mode plans, edits, installs dependencies, runs tests, and continues unfinished work. Daytona starts automatically when needed.",
                   )
                 }
               >

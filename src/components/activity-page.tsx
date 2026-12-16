@@ -1,5 +1,13 @@
 "use client";
-import { Activity, CheckCircle2, Clock3, Cpu, RefreshCw } from "lucide-react";
+import {
+  Activity,
+  CheckCircle2,
+  Clock3,
+  Cpu,
+  RefreshCw,
+  ShieldCheck,
+} from "lucide-react";
+import { AgentRunPanel } from "./agent-run-panel";
 import { useWorkspace } from "./workspace-context";
 import { Button } from "./ui/button";
 import { EmptyState } from "./ui/empty-state";
@@ -18,6 +26,11 @@ export function ActivityPage() {
           <RefreshCw size={15} /> Refresh
         </Button>
       </div>
+      {app.agentRun && (
+        <div className="activity-run-summary">
+          <AgentRunPanel run={app.agentRun} loading={false} />
+        </div>
+      )}
       <div className="stats-grid">
         <div>
           <Activity size={20} />
@@ -35,6 +48,14 @@ export function ActivityPage() {
           <Cpu size={20} />
           <strong>{app.projects.length}</strong>
           <span>Projects</span>
+        </div>
+        <div>
+          <ShieldCheck size={20} />
+          <strong>
+            {app.agentRun?.checks.filter((check) => check.status === "passed")
+              .length || 0}
+          </strong>
+          <span>Checks passed</span>
         </div>
         <div>
           <Clock3 size={20} />
@@ -61,7 +82,7 @@ export function ActivityPage() {
           <EmptyState
             icon={Activity}
             title="Your agent’s work, in real time"
-            description="Once you start a conversation or initialize a sandbox, actions and results will appear here."
+            description="Once you start a conversation, file operations, automatic sandbox setup, commands, and verification results will appear here."
           />
         </div>
       )}

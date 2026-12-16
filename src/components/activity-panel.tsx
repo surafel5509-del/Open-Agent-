@@ -3,24 +3,121 @@ import { useState } from "react";
 import {
   Activity,
   ArrowUpRight,
-  Check,
+  Brain,
+  Bug,
   ChevronRight,
   Circle,
   Code2,
-  Loader2,
+  FolderKanban,
+  Globe,
   PanelRightClose,
+  Search,
   Sparkles,
   Terminal,
   TestTube2,
+  X,
 } from "lucide-react";
 import { useWorkspace } from "./workspace-context";
 import { cn, relativeTime } from "@/lib/utils";
+import {
+  activeAgentRun,
+  phaseLabels,
+  type AgentActivity,
+  type AgentPhase,
+} from "@/lib/agent";
+import { AgentPhaseIcon } from "./agent-run-panel";
 import { Logo } from "./logo";
+
+const team = [
+  {
+    name: "Orchestrator",
+    role: "Plans & coordinates",
+    icon: Sparkles,
+    color: "orange",
+  },
+  {
+    name: "Coding Agent",
+    role: "Writes & edits code",
+    icon: Code2,
+    color: "blue",
+  },
+  {
+    name: "Testing Agent",
+    role: "Validates your work",
+    icon: TestTube2,
+    color: "green",
+  },
+  {
+    name: "Research Agent",
+    role: "Finds trusted sources",
+    icon: Search,
+    color: "purple",
+  },
+  {
+    name: "Debugging Agent",
+    role: "Fixes root causes",
+    icon: Bug,
+    color: "orange",
+  },
+  {
+    name: "Browser Agent",
+    role: "Inspects live interfaces",
+    icon: Globe,
+    color: "blue",
+  },
+  {
+    name: "Project Manager",
+    role: "Tracks the plan",
+    icon: FolderKanban,
+    color: "purple",
+  },
+  {
+    name: "Memory Agent",
+    role: "Keeps useful context",
+    icon: Brain,
+    color: "green",
+  },
+];
 
 export function ActivityPanel({ onClose }: { onClose: () => void }) {
   const app = useWorkspace();
   const [tab, setTab] = useState("activity");
-  const active = app.events.find((e) => e.status === "running");
+  const [allAgents, setAllAgents] = useState(false);
+  const active = activeAgentRun(app.agentRun);
+  const stored = app.events
+    .filter(
+      (event) =>
+        !app.conversationId ||
+        !event.conversation_id ||
+        event.conversation_id === app.conversationId,
+    )
+    .map((event): AgentActivity => ({
+      id: String(event.metadata?.activity_id || event.id),
+      tool: String(event.metadata?.tool || event.type),
+      status:
+        event.status === "error"
+          ? "error"
+          : event.status === "running"
+            ? "running"
+            : "completed",
+      phase: (String(event.metadata?.phase || event.type) in phaseLabels
+        ? String(event.metadata?.phase || event.type)
+        : "working") as AgentPhase,
+      agent: event.agent,
+      message: event.message,
+      detail:
+        typeof event.metadata?.detail === "string"
+          ? event.metadata.detail
+          : undefined,
+      created_at: event.created_at,
+    }));
+  const merged = new Map<string, AgentActivity>();
+  for (const event of [...stored, ...app.liveActivities])
+    merged.set(event.id, event);
+  const events = [...merged.values()].sort(
+    (a, b) =>
+      new Date(b.created_at).getTime() - new Date(a.created_at).getTime(),
+  );
   return (
     <aside className="activity-panel">
       <div className="activity-header">
@@ -41,7 +138,7 @@ export function ActivityPanel({ onClose }: { onClose: () => void }) {
           className={cn(tab === "activity" && "active")}
           onClick={() => setTab("activity")}
         >
-          Activity <span>{app.events.length}</span>
+          Activity <span>{events.length}</span>
         </button>
         <button
           className={cn(tab === "details" && "active")}
@@ -72,46 +169,89 @@ export function ActivityPanel({ onClose }: { onClose: () => void }) {
             </div>
             <div>
               <span>Sandbox</span>
-              <strong>{app.sandboxStatus || "Not connected"}</strong>
+              <strong>
+                {app.sandboxStatus ||
+                  (app.agentRun?.sandboxReady
+                    ? "started"
+                    : "Auto-starts when needed")}
+              </strong>
             </div>
             <div>
               <span>Project</span>
-              <strong>{app.project?.name || "Not initialized"}</strong>
+              <strong>{app.project?.name || "Auto-created when needed"}</strong>
+            </div>
+            <div>
+              <span>Run status</span>
+              <strong>{app.agentRun?.status || "Ready"}</strong>
+            </div>
+            <div>
+              <span>Tool steps</span>
+              <strong>{app.agentRun?.steps || 0}</strong>
+            </div>
+            <div>
+              <span>Checks passed</span>
+              <strong>
+                {app.agentRun?.checks.filter(
+                  (check) => check.status === "passed",
+                ).length || 0}
+              </strong>
             </div>
             {app.project?.summary && <p>{app.project.summary}</p>}
           </div>
-        ) : app.events.length ? (
+        ) : events.length ? (
           <div className="event-list">
-            {app.events.slice(0, 30).map((e) => (
-              <div className="event-item" key={e.id}>
+            {events.slice(0, 35).map((event) => (
+              <div
+                className={cn(
+                  "event-item",
+                  event.status === "running" && "is-running",
+                  event.status === "error" && "is-error",
+                )}
+                key={event.id}
+                data-phase={event.phase}
+              >
                 <div
-                  className={cn("event-dot", e.status === "error" && "error")}
+                  className={cn(
+                    "event-dot",
+                    event.status === "error" && "error",
+                    event.phase,
+                  )}
                 >
-                  {e.status === "running" ? (
-                    <Loader2 size={12} className="spin" />
-                  ) : e.status === "error" ? (
-                    <XMark />
+                  {event.status === "error" ? (
+                    <X size={12} />
                   ) : (
-                    <Check size={12} />
+                    <AgentPhaseIcon phase={event.phase} size={12} />
                   )}
                 </div>
                 <div>
-                  <strong>{e.agent}</strong>
-                  <p>{e.message}</p>
-                  <small>{relativeTime(e.created_at)}</small>
+                  <strong>
+                    {event.agent}{" "}
+                    <span>{phaseLabels[event.phase] || event.tool}</span>
+                  </strong>
+                  <p>{event.message}</p>
+                  {event.detail && (
+                    <small className="event-detail" title={event.detail}>
+                      {event.detail}
+                    </small>
+                  )}
+                  <small>{relativeTime(event.created_at)}</small>
                 </div>
               </div>
             ))}
           </div>
         ) : (
           <div className="activity-empty">
-            <div className="activity-orbit">
+            <div className={cn("activity-orbit", active && "running")}>
               <div />
               <div />
               <Logo size={32} />
             </div>
-            <h3>Ready when you are</h3>
-            <p>Your agent’s plan, tools, and progress will appear here.</p>
+            <h3>{active ? "Your agent is working" : "Ready when you are"}</h3>
+            <p>
+              {active
+                ? "Live file changes, commands, and verification will appear here."
+                : "Your agent’s plan, tools, and progress will appear here."}
+            </p>
             <div className="activity-stages">
               <span>
                 <Circle size={10} /> Plan
@@ -125,48 +265,51 @@ export function ActivityPanel({ onClose }: { onClose: () => void }) {
                 <Circle size={10} /> Test
               </span>
             </div>
+            {active && (
+              <div className="activity-skeleton" aria-hidden="true">
+                <span />
+                <span />
+                <span />
+              </div>
+            )}
           </div>
         )}
         <div className="agent-team">
           <div className="section-label">
-            YOUR AGENT TEAM <span>7 agents</span>
+            YOUR AGENT TEAM <span>7 specialists</span>
           </div>
-          {[
-            {
-              name: "Orchestrator",
-              role: "Plans & coordinates",
-              icon: Sparkles,
-              color: "orange",
-            },
-            {
-              name: "Coding Agent",
-              role: "Writes & edits code",
-              icon: Code2,
-              color: "blue",
-            },
-            {
-              name: "Testing Agent",
-              role: "Validates your work",
-              icon: TestTube2,
-              color: "green",
-            },
-          ].map((a) => (
-            <div className="agent-row" key={a.name}>
-              <div className={cn("agent-icon", a.color)}>
-                <a.icon size={15} />
+          {team.slice(0, allAgents ? team.length : 3).map((agent) => (
+            <div className="agent-row" key={agent.name}>
+              <div className={cn("agent-icon", agent.color)}>
+                <agent.icon size={15} />
               </div>
               <div>
-                <strong>{a.name}</strong>
-                <span>{a.role}</span>
+                <strong>{agent.name}</strong>
+                <span>{agent.role}</span>
               </div>
-              <span className="agent-ready">Ready</span>
+              <span
+                className={cn(
+                  "agent-ready",
+                  active &&
+                    (agent.name === "Orchestrator" ||
+                      agent.name === `${app.liveActivities[0]?.agent} Agent`) &&
+                    "busy",
+                )}
+              >
+                {active &&
+                (agent.name === "Orchestrator" ||
+                  agent.name === `${app.liveActivities[0]?.agent} Agent`)
+                  ? "Working"
+                  : "Ready"}
+              </span>
             </div>
           ))}
           <button
             className="text-link"
-            onClick={() => setTab(tab === "details" ? "activity" : "details")}
+            onClick={() => setAllAgents(!allAgents)}
           >
-            View all agents <ChevronRight size={13} />
+            {allAgents ? "Show fewer agents" : "View all agents"}{" "}
+            <ChevronRight size={13} />
           </button>
         </div>
       </div>
@@ -177,7 +320,12 @@ export function ActivityPanel({ onClose }: { onClose: () => void }) {
         <div>
           <strong>Daytona sandbox</strong>
           <span>
-            {app.sandboxStatus ? app.sandboxStatus : "No sandbox connected"}
+            {app.sandboxStatus ||
+              (app.agentRun?.sandboxReady
+                ? "started"
+                : app.daytonaConfigured
+                  ? "Auto-starts when needed"
+                  : "Connect to enable execution")}
           </span>
         </div>
         <button
@@ -194,9 +342,6 @@ export function ActivityPanel({ onClose }: { onClose: () => void }) {
       </div>
     </aside>
   );
-}
-function XMark() {
-  return <span>×</span>;
 }
 function ShieldIcon() {
   return (

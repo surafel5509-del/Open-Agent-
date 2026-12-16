@@ -47,6 +47,8 @@ describe("path and Git validation", () => {
       "bash -c 'git push'",
       "git -c user.name=x commit -m x",
       "g''it push",
+      "git restore src/app/page.tsx",
+      "git checkout -- src/app/page.tsx",
       "gh pr merge 1",
     ])
       expect(() => assertAgentCommand(command)).toThrow(

@@ -621,7 +621,7 @@ function DaytonaSettings() {
           <span>Storage limit</span>
         </div>
         <div>
-          <strong>15 min</strong>
+          <strong>60 min</strong>
           <span>Auto-stop</span>
         </div>
       </div>
@@ -646,8 +646,9 @@ function DaytonaSettings() {
       </label>
       <p className="muted">
         A server-configured organization key can be used when no personal key is
-        set. Rotate any credential shared in chat. Sandbox creation is only
-        initiated by you.
+        set. Once configured, the agent automatically creates or reconnects a
+        sandbox when it needs to edit files, install packages, or run tests.
+        Rotate any credential shared in chat.
       </p>
       <a
         href="https://www.daytona.io/docs/en/api-keys/"

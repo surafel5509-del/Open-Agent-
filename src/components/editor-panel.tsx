@@ -42,6 +42,7 @@ loader.config({ paths: { vs: "/monaco/vs" } });
 type Tab = { path: string; content: string; original: string };
 export function EditorPanel() {
   const app = useWorkspace();
+  const { project, setSandboxStatus } = app;
   const [files, setFiles] = useState<Record<string, FileEntry[]>>({});
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const [tabs, setTabs] = useState<Tab[]>([]);
@@ -67,24 +68,25 @@ export function EditorPanel() {
   const dirty = current && current.content !== current.original;
   const load = useCallback(
     async (path = "") => {
-      if (!app.project) return;
+      if (!project) return;
       setLoading(true);
       setError("");
       try {
         const d = await api<{ files: FileEntry[] }>(
-          `files?projectId=${app.project.id}&path=${encodeURIComponent(path)}`,
+          `files?projectId=${project.id}&path=${encodeURIComponent(path)}`,
         );
         setFiles((prev) => ({ ...prev, [path]: d.files }));
+        setSandboxStatus("started");
       } catch (e) {
         setError(e instanceof Error ? e.message : "Could not load files.");
       } finally {
         setLoading(false);
       }
     },
-    [app.project],
+    [project, setSandboxStatus],
   );
   useEffect(() => {
-    if (!app.project) return;
+    if (!project) return;
     const timer = setTimeout(() => {
       setFiles({});
       setTabs([]);
@@ -92,7 +94,7 @@ export function EditorPanel() {
       void load();
     }, 0);
     return () => clearTimeout(timer);
-  }, [app.project, load]);
+  }, [project, load]);
   async function initialize() {
     if (!app.user) {
       window.location.replace("/signin");
@@ -360,7 +362,9 @@ export function EditorPanel() {
             )}{" "}
             {app.sandboxStatus === "started"
               ? "Sandbox running"
-              : "Initialize sandbox"}
+              : app.project
+                ? "Reconnect sandbox"
+                : "Connect project"}
           </Button>
         </div>
       </div>
@@ -370,7 +374,7 @@ export function EditorPanel() {
           <EmptyState
             icon={Code2}
             title="Your code, in context"
-            description="Select a GitHub repository and initialize a Daytona sandbox to open real project files in the editor."
+            description="Select a GitHub repository or create a local project. Daytona starts automatically when you open files or run commands."
           >
             <Button onClick={() => app.setRepoOpen(true)}>
               <Github size={15} /> Select repository

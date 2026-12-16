@@ -52,6 +52,7 @@ export type Conversation = {
   provider?: ProviderId;
   connection_id?: string;
   project_id?: string;
+  agent_run?: unknown;
   updated_at: string;
 };
 export type Message = {
@@ -85,6 +86,7 @@ export type Activity = {
   message: string;
   status: string;
   created_at: string;
+  conversation_id?: string;
   metadata?: Record<string, unknown>;
 };
 export type Memory = {
