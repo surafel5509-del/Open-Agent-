@@ -140,6 +140,26 @@ describe("authenticated chat route", () => {
       error: expect.stringMatching(/reconnect/i),
     });
   });
+  it("returns a JSON error without calling the model when conversation creation fails", async () => {
+    vi.mocked(insertRow).mockRejectedValueOnce(
+      new ApiError('record "new" has no field "conversation_id"', 500),
+    );
+    const response = await call();
+    expect(response.status).toBe(500);
+    expect(await response.json()).toEqual({
+      error: 'record "new" has no field "conversation_id"',
+    });
+    expect(insertRow).toHaveBeenCalledTimes(1);
+    expect(insertRow).toHaveBeenCalledWith(
+      "oa_conversations",
+      expect.objectContaining({
+        user_id: user,
+        model_id: model.id,
+        model_pricing: "free",
+      }),
+    );
+    expect(streamText).not.toHaveBeenCalled();
+  });
   it("streams the selected model, saves user and assistant, and emits done", async () => {
     const response = await call();
     expect(response.status).toBe(200);
