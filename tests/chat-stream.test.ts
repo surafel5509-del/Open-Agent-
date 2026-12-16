@@ -200,6 +200,7 @@ describe("agent stream lifecycle", () => {
       await relayAgentStream(parts(items), (e) => events.push(e), {
         save: async () => {},
         complete: async () => {},
+        aborted: () => items[0]?.type === "abort",
       });
       if (items[0]?.type === "abort")
         expect(events).toContainEqual({ type: "done" });
@@ -209,6 +210,19 @@ describe("agent stream lifecycle", () => {
           error: expect.any(String),
         });
     }
+  });
+  it("reports internal SDK timeouts instead of treating them as user stops", async () => {
+    const events: unknown[] = [];
+    await relayAgentStream(
+      parts([{ type: "abort", reason: "timeout" }]),
+      (e) => events.push(e),
+      { save: async () => {}, complete: async () => {}, aborted: () => false },
+    );
+    expect(events).toContainEqual({
+      type: "error",
+      error: expect.stringMatching(/timed out/i),
+    });
+    expect(events).not.toContainEqual({ type: "done" });
   });
   it("sanitizes provider errors and never suggests a paid fallback", () => {
     expect(providerErrorMessage({ code: 402, message: "No credits" })).toMatch(

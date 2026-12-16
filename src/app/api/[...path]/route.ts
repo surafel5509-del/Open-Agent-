@@ -1067,8 +1067,10 @@ async function chat(
     maxRetries: 1,
     timeout: 180000,
     abortSignal: abort.signal,
-    onError: ({ error }: { error: unknown }) =>
-      console.error("[chat] Provider error:", providerErrorMessage(error)),
+    onError: ({ error }: { error: unknown }) => {
+      if (!abort.signal.aborted)
+        console.error("[chat] Provider error:", providerErrorMessage(error));
+    },
   };
   const result = streamText(options);
   const encoder = new TextEncoder();
@@ -1094,6 +1096,7 @@ async function chat(
           send,
           {
             notice: [notice, toolNotice].filter(Boolean).join(" "),
+            aborted: () => abort.signal.aborted,
             save: (text, usage, partial) =>
               insertRow(tables.messages, {
                 user_id: userId,

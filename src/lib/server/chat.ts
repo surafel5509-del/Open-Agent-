@@ -161,6 +161,8 @@ export function providerErrorMessage(error: unknown): string {
       return "The model rejected tool calling. Try a model that advertises Tools, or retry without tools if available.";
     if (/fetch failed|network|ECONN|ENOTFOUND/i.test(error))
       return "The AI provider could not be reached. Retry or check your provider connection in Settings.";
+    if (/timeout|timed out|aborted/i.test(error))
+      return "The model timed out. Retry, or choose another verified model.";
     return redact(error) || "The AI provider returned an error.";
   }
   if (!error || typeof error !== "object")
@@ -242,6 +244,7 @@ export type AgentStreamPart = {
   finishReason?: string;
   totalUsage?: unknown;
   message?: unknown;
+  reason?: unknown;
 };
 
 export async function* withToolFallback(
@@ -295,6 +298,7 @@ export async function relayAgentStream(
     ) => Promise<unknown>;
     complete: (success: boolean) => Promise<unknown>;
     notice?: string;
+    aborted?: () => boolean;
   },
 ) {
   let text = "";
@@ -333,7 +337,11 @@ export async function relayAgentStream(
         }
       } else if (part.type === "abort") {
         failed = true;
-        failedMessage = "Generation was stopped.";
+        failedMessage = options.aborted?.()
+          ? "Generation was stopped."
+          : "The model timed out. Retry, or choose another verified model.";
+        if (failedMessage !== "Generation was stopped.")
+          send({ type: "error", error: failedMessage });
       }
     }
     if (!terminal && !failed) {
