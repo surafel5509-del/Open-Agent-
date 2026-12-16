@@ -136,14 +136,27 @@ export async function discoverModels(
   }
   const endpoint = `${url}/models`;
   const response = await remoteFetch(endpoint, { headers });
-  const data = await response.json();
-  const items = data.data || data.models || (Array.isArray(data) ? data : []);
-  if (!Array.isArray(items))
-    throw new ApiError("The provider returned an invalid model catalog.", 502);
-  return items
-    .map((item: Record<string, unknown>) =>
-      normalize(item, provider, connectionId),
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new ApiError(
+      "The provider returned an empty or invalid model catalog. Retry or reconnect it in Settings.",
+      502,
+    );
+  }
+  const items = data?.data || data?.models || (Array.isArray(data) ? data : []);
+  if (!Array.isArray(items) || !items.length)
+    throw new ApiError(
+      "The provider returned an empty or invalid model catalog. Retry or reconnect it in Settings.",
+      502,
+    );
+  const models = items
+    .filter(
+      (item: unknown): item is Record<string, unknown> =>
+        Boolean(item) && typeof item === "object",
     )
+    .map((item) => normalize(item, provider, connectionId))
     .filter(
       (item: Model | null): item is Model =>
         Boolean(item) &&
@@ -165,6 +178,12 @@ export async function discoverModels(
             )?.supportedGenerationMethods as string[]
           ).includes("generateContent")),
     );
+  if (!models.length)
+    throw new ApiError(
+      "The provider returned no usable models. Retry or reconnect it in Settings.",
+      502,
+    );
+  return models;
 }
 export async function testProvider(
   provider: ProviderId,
@@ -175,9 +194,20 @@ export async function testProvider(
     const res = await remoteFetch("https://openrouter.ai/api/v1/key", {
       headers: { Authorization: `Bearer ${key}` },
     });
-    const data = await res.json();
-    if (!data.data)
-      throw new ApiError("OpenRouter did not validate this key.", 401);
+    let data;
+    try {
+      data = await res.json();
+    } catch {
+      throw new ApiError(
+        "OpenRouter returned an invalid key validation response. Retry in a moment.",
+        502,
+      );
+    }
+    if (!data?.data)
+      throw new ApiError(
+        "OpenRouter did not validate this key. Reconnect it in Settings.",
+        401,
+      );
   } else await discoverModels(provider, key, baseUrl);
 }
 export async function getModel(
@@ -221,6 +251,17 @@ export async function getConnection(userId: string, id: string) {
     .eq("id", id)
     .eq("user_id", userId)
     .single();
-  if (error || !data) throw new ApiError("Provider connection not found.", 404);
-  return { ...data, key: decrypt(data.encrypted_key) as string };
+  if (error || !data)
+    throw new ApiError(
+      "Provider connection not found. Reconnect it in Settings.",
+      404,
+    );
+  try {
+    return { ...data, key: decrypt(data.encrypted_key) };
+  } catch {
+    throw new ApiError(
+      "The saved provider key could not be decrypted. Reconnect the provider in Settings; no model was changed.",
+      503,
+    );
+  }
 }

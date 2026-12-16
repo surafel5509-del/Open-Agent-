@@ -11,7 +11,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "postinstall": "node scripts/copy-monaco.mjs",
-    "smoke": "node scripts/smoke.mjs"
+    "smoke": "node scripts/smoke.mjs",
+    "smoke:chat": "node scripts/chat-smoke.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "4.0.120",

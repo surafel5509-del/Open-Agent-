@@ -1,6 +1,6 @@
 "use client";
 import Link from "next/link";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
   BookOpen,
@@ -67,6 +67,7 @@ export function Workspace({
     { provider?: string; error: string }[]
   >([]);
   const [selectedModel, setSelectedModel] = useState<Model | null>(null);
+  const modelChosen = useRef(false);
   const [repo, setRepo] = useState<Repository | null>(null);
   const [branch, setBranch] = useState("");
   const [project, setProject] = useState<Project | null>(null);
@@ -126,6 +127,17 @@ export function Workspace({
           errors: { provider?: string; error: string }[];
         }>(`models${force ? "?refresh=1" : ""}`);
         setModels(d.models);
+        setSelectedModel((current) => {
+          if (modelChosen.current || current) return current;
+          const free = d.models.filter(
+            (m) => m.pricing === "free" && m.availability !== "unavailable",
+          );
+          return (
+            free.find((m) => m.capabilities.includes("Tools")) ||
+            free[0] ||
+            current
+          );
+        });
         setModelErrors(d.errors || []);
       } catch (e) {
         setModelErrors([
@@ -194,7 +206,10 @@ export function Workspace({
           m.id === d.conversation.model_id &&
           m.connectionId === d.conversation.connection_id,
       );
-      if (model) setSelectedModel(model);
+      if (model) {
+        modelChosen.current = true;
+        setSelectedModel(model);
+      }
       if (d.conversation.project_id) {
         const p = projects.find((p) => p.id === d.conversation.project_id);
         if (p) selectProject(p);
@@ -263,6 +278,7 @@ export function Workspace({
     }
   }
   function selectModel(model: Model) {
+    modelChosen.current = true;
     setSelectedModel(model);
     if (conversationId)
       void api(`conversations/${conversationId}`, {

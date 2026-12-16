@@ -25,6 +25,7 @@ import { useWorkspace } from "./workspace-context";
 import { Logo } from "./logo";
 import { Markdown } from "./markdown";
 import { cn } from "@/lib/utils";
+import { readChatStream, responseError } from "@/lib/chat-stream";
 
 const suggestions = [
   {
@@ -64,6 +65,8 @@ export function ChatPanel() {
   const app = useWorkspace();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [retryRegenerate, setRetryRegenerate] = useState(false);
+  const [notice, setNotice] = useState("");
   const [attachments, setAttachments] = useState<
     { name: string; content: string }[]
   >([]);
@@ -104,9 +107,14 @@ export function ChatPanel() {
       return;
     }
     setError("");
+    setNotice("");
+    setRetryRegenerate(false);
     setLoading(true);
     const controller = new AbortController();
     abort.current = controller;
+    const previous = app.messages;
+    let started = false;
+    let succeeded = false;
     const base = regenerate
       ? app.messages.filter(
           (m, i) => !(m.role === "assistant" && i === app.messages.length - 1),
@@ -134,51 +142,46 @@ export function ChatPanel() {
           connectionId: app.selectedModel.connectionId,
           projectId: app.project?.id,
           pricing: app.selectedModel.pricing,
-          attachments: regenerate ? undefined : attachments,
+          attachments: attachments.length ? attachments : undefined,
           regenerate,
         }),
         signal: controller.signal,
       });
-      if (!response.ok) {
-        const data = await response.json();
-        throw new Error(data.error || "Could not start generation.");
-      }
+      if (!response.ok) throw new Error(await responseError(response));
       const id = response.headers.get("x-conversation-id");
-      if (id) app.setConversationId(id);
-      const reader = response.body?.getReader();
-      if (!reader) throw new Error("Streaming is unavailable.");
-      const decoder = new TextDecoder();
-      let buffer = "";
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        buffer += decoder.decode(value, { stream: true });
-        const lines = buffer.split("\n\n");
-        buffer = lines.pop() || "";
-        for (const line of lines) {
-          if (!line.startsWith("data: ")) continue;
-          const data = JSON.parse(line.slice(6));
-          if (data.type === "text") {
-            assistant.content += data.text;
-            app.setMessages([...base, { ...assistant }]);
-          }
-          if (data.type === "error") throw new Error(data.error);
-          if (data.type === "activity") void app.refreshActivity();
-        }
+      if (id) {
+        app.setConversationId(id);
+        started = true;
       }
+      await readChatStream(response, (event) => {
+        if (event.type === "text") {
+          assistant.content += event.text;
+          app.setMessages([...base, { ...assistant }]);
+        }
+        if (event.type === "notice") setNotice(event.message);
+        if (event.type === "error") throw new Error(event.error);
+        if (event.type === "activity") void app.refreshActivity();
+        if (event.type === "done") succeeded = true;
+      });
     } catch (e) {
       if (e instanceof Error && e.name !== "AbortError") {
         setError(e.message);
-        app.setMessages(base);
+        setRetryRegenerate(started);
+        if (!started) app.setMessages(previous);
+        else if (!assistant.content) app.setMessages(base);
+        if (!regenerate && !started) app.setPrompt(prompt);
       } else if (controller.signal.aborted) {
         app.notify(
           "Generation stopped",
-          "Your partial response is kept in this conversation.",
+          "Any partial response is kept in this conversation.",
         );
+        setRetryRegenerate(started);
+        if (!started) app.setMessages(previous);
+        else if (!assistant.content) app.setMessages(base);
       }
     } finally {
       setLoading(false);
-      setAttachments([]);
+      if (succeeded) setAttachments([]);
       await app.refresh();
       await app.refreshActivity();
     }
@@ -311,7 +314,6 @@ export function ChatPanel() {
                 </div>
               </div>
             ))}
-            {error && <div className="inline-error chat-error">{error}</div>}
           </div>
         ) : (
           <div className="welcome">
@@ -360,6 +362,22 @@ export function ChatPanel() {
                 Give your agent context. <strong>Connect a repository</strong>
               </span>
               <ArrowRight size={14} />
+            </button>
+          </div>
+        )}
+        {notice && (
+          <div className="chat-notice" role="status">
+            {notice}
+          </div>
+        )}
+        {error && (
+          <div className="inline-error chat-error" role="alert">
+            <span>{error}</span>
+            <button
+              onClick={() => void send(retryRegenerate)}
+              disabled={loading}
+            >
+              <RefreshCw size={13} /> Retry
             </button>
           </div>
         )}

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import {
+  assertAgentCommand,
   branchSchema,
   isPrivate,
   repoSchema,
@@ -38,6 +39,23 @@ describe("path and Git validation", () => {
   });
   it("quotes shell arguments", () => {
     expect(shellQuote("it's safe")).toBe("'it'\"'\"'s safe'");
+  });
+  it("blocks agent commit and push commands, including wrappers and options", () => {
+    for (const command of [
+      "git commit -m x",
+      "git --no-pager push origin main",
+      "bash -c 'git push'",
+      "git -c user.name=x commit -m x",
+      "g''it push",
+      "gh pr merge 1",
+    ])
+      expect(() => assertAgentCommand(command)).toThrow(
+        /explicit user authorization/i,
+      );
+    expect(() =>
+      assertAgentCommand("npm test && git status --short"),
+    ).not.toThrow();
+    expect(() => assertAgentCommand("git status && echo commit")).not.toThrow();
   });
 });
 describe("SSRF protection", () => {

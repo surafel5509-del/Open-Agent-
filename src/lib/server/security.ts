@@ -59,6 +59,26 @@ export function safePath(path: string) {
 export function shellQuote(value: string) {
   return `'${value.replace(/'/g, `'"'"'`)}'`;
 }
+export function assertAgentCommand(command: string) {
+  const normalized = command.replace(/\\\r?\n/g, " ").replace(/['"`]/g, "");
+  if (
+    /(^|[\s;&|])git\b[^;&|\n]*\b(commit|push|reset|clean|rebase|merge|cherry-pick|filter-branch)\b/i.test(
+      normalized,
+    ) ||
+    /\bgh\b[^;&|\n]*\bpr\s+merge\b/i.test(normalized)
+  )
+    throw new ApiError(
+      "Git commit, push, and destructive Git commands require explicit user authorization in the Git review panel.",
+    );
+  if (
+    /(^|[\s;&|])(sudo|su)\b|\brm\s+(-[a-z]*r[a-z]*f[a-z]*\s+)?\/(\s|$)|\bcurl\b[^\n]*\|\s*(sh|bash)\b/i.test(
+      normalized,
+    )
+  )
+    throw new ApiError(
+      "This command is not permitted for the agent. Run it manually only if you understand the risk.",
+    );
+}
 export function bounded(value: string, max = 30000) {
   return value.length > max
     ? `${value.slice(0, max)}\n[output truncated]`
@@ -142,14 +162,37 @@ export async function remoteFetch(
     const body = await response.text().catch(() => "");
     let message = "";
     try {
+      const data = JSON.parse(body);
       message =
-        JSON.parse(body).error?.message || JSON.parse(body).message || "";
+        typeof data?.error === "string"
+          ? data.error
+          : data?.error?.message || data?.message || "";
     } catch {
-      /* ignore */
+      /* ignore non-JSON upstream errors */
     }
+    if (typeof message !== "string") message = "";
+    message = message
+      .replace(
+        /(sk-[A-Za-z0-9_-]+|dtn_[A-Za-z0-9_-]+|gh[pousr]_[A-Za-z0-9_]+)/g,
+        "[redacted]",
+      )
+      .replace(/<[^>]+>/g, " ")
+      .trim()
+      .slice(0, 400);
+    if (response.status === 429)
+      message =
+        "The provider rate limit was reached. Wait and retry, or choose another verified model.";
+    if (response.status === 401 || response.status === 403)
+      message =
+        message ||
+        "The provider rejected the API key. Reconnect it in Settings.";
+    if (response.status >= 500)
+      message = "The provider is temporarily unavailable. Retry in a moment.";
     throw new ApiError(
       message || `Upstream request failed (${response.status}).`,
-      response.status === 401 ? 401 : 502,
+      [401, 403, 404, 408, 429, 502, 503, 504].includes(response.status)
+        ? response.status
+        : 502,
     );
   }
   return response;
@@ -176,8 +219,14 @@ export function publicError(error: unknown) {
     if (/fetch failed|ENOTFOUND|ECONN|certificate|network/i.test(error.message))
       return {
         error:
-          "The external service could not be reached. Check your network and configuration.",
+          "The external service could not be reached. Retry or check your provider connection in Settings.",
         status: 502,
+      };
+    if (/timeout|timed out|aborted/i.test(error.message))
+      return {
+        error:
+          "The external service timed out. Please retry or choose another model.",
+        status: 504,
       };
   }
   return {

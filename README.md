@@ -92,9 +92,12 @@ npm test
 npm run typecheck
 npm run lint
 npm run build
+# With the dev server running on port 3000:
+npm run smoke
+npm run smoke:chat
 ```
 
-Unit tests cover credential encryption/tampering, private-network blocking, path traversal, branch/repository validation, shell quoting, live catalog normalization, and verified free pricing. The Supabase migration was applied and RLS/policy counts were inspected on the connected project. Live provider/GitHub/Daytona end-to-end calls require valid user credentials and network access; they are not simulated.
+Unit and route tests cover credential encryption/tampering, private-network blocking, path traversal, branch/repository validation, shell quoting, live catalog normalization, verified free pricing, authenticated chat errors, streaming/retries, and the actual OpenRouter SDK tool loop against a deterministic HTTP fixture. The chat browser smoke uses a local test identity and mocked API responses to exercise empty HTTP errors, preserved prompts, partial responses, and non-duplicating retries. The Supabase migration was applied and RLS/policy counts were inspected on the connected project. Live provider/GitHub/Daytona end-to-end calls require valid user credentials and network access; they are not simulated.
 
 ## Deployment
 

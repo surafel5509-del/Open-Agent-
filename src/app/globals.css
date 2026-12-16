@@ -1224,6 +1224,36 @@ i {
   padding: 0;
   display: flex;
 }
+.chat-error,
+.chat-notice {
+  width: calc(100% - 48px);
+  max-width: 740px;
+  margin: 0 auto 16px;
+}
+.chat-error {
+  justify-content: space-between;
+}
+.chat-error button {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid currentColor;
+  border-radius: 5px;
+  padding: 4px 8px;
+  cursor: pointer;
+}
+.chat-notice {
+  padding: 9px 12px;
+  border: 1px solid #e9a85a38;
+  background: #e9a85a0d;
+  border-radius: 7px;
+  color: #e8b87e;
+  font-size: 12px;
+  line-height: 1.5;
+}
 .messages {
   padding: 28px 30px;
   max-width: 800px;

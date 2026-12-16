@@ -79,15 +79,13 @@ export async function createSandbox(userId: string, projectId: string) {
     },
     { timeout: 120 },
   );
-  const { error } = await supabase
-    .from(tables.sandboxes)
-    .insert({
-      user_id: userId,
-      project_id: projectId,
-      sandbox_id: sandbox.id,
-      status: sandbox.state || "started",
-      workspace_path: workspacePath,
-    });
+  const { error } = await supabase.from(tables.sandboxes).insert({
+    user_id: userId,
+    project_id: projectId,
+    sandbox_id: sandbox.id,
+    status: sandbox.state || "started",
+    workspace_path: workspacePath,
+  });
   if (error) {
     await sandbox.delete().catch(() => {});
     throw new ApiError(error.message, 500);
@@ -120,15 +118,23 @@ export async function cloneRepository(
     await sandbox.git.checkoutBranch(root, project.branch || "main");
     return root;
   }
-  await sandbox.git.clone(
-    `https://github.com/${project.repo_full_name}.git`,
-    root,
-    project.branch || undefined,
-    undefined,
-    token.username,
-    token.key,
-    false,
-    1,
+  const url = `https://github.com/${project.repo_full_name}.git`;
+  const branch = project.branch
+    ? ` --branch ${shellQuote(project.branch)}`
+    : "";
+  const clone = await sandbox.process.executeCommand(
+    `git clone --depth 1${branch} ${shellQuote(url)} ${shellQuote(root)}`,
+    workspacePath,
+    {
+      GIT_CONFIG_COUNT: "1",
+      GIT_CONFIG_KEY_0: "http.https://github.com/.extraheader",
+      GIT_CONFIG_VALUE_0: `Authorization: Basic ${Buffer.from(`${token.username}:${token.key}`).toString("base64")}`,
+    },
+    120,
+  );
+  assert(
+    clone.exitCode === 0,
+    "Repository clone failed. Check the GitHub connection and branch.",
   );
   return root;
 }

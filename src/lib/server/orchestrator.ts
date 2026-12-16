@@ -11,7 +11,13 @@ import {
   runCommand,
 } from "./daytona";
 import { mcpTools } from "./mcp";
-import { ApiError, bounded, remoteFetch, safeUrl } from "./security";
+import {
+  ApiError,
+  assertAgentCommand,
+  bounded,
+  remoteFetch,
+  safeUrl,
+} from "./security";
 
 export const specialists = {
   Orchestrator:
@@ -162,14 +168,7 @@ export async function agentTools(
         timeout: z.number().int().min(1).max(120).default(60),
       }),
       execute: async ({ command, timeout }) => {
-        if (
-          /(^|[;&|])\s*(git\s+(commit|push|reset|clean)|rm\s+-rf\s+\/|sudo|curl.*\|\s*(sh|bash))/.test(
-            command,
-          )
-        )
-          throw new ApiError(
-            "This command requires explicit user authorization.",
-          );
+        assertAgentCommand(command);
         await event(userId, "Testing", "command", command, context);
         const result = await runCommand(
           await sandbox(),
